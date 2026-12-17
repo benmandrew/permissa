@@ -13,6 +13,7 @@ Needs Spot's Python bindings on PYTHONPATH.
 import csv
 import io
 import itertools
+import random
 import subprocess
 import sys
 
@@ -100,6 +101,129 @@ def tool_count(binary, f, n):
             for r in rows}
 
 
+# (assumptions, guarantees)
+BREACH_SPECS = [
+    ("1", "G(g <-> X r)"),
+    ("1", "G(r -> g) & G(X r -> !g)"),
+    ("G F !r", "G(r -> g) & G(!g)"),
+    ("G(r -> X !r)", "G(r -> X g) & G(r -> X X !g) & G(r -> X X g)"),
+    ("G F r", "G F g & F G !g"),
+    ("1", "G(r -> F g)"),
+    # Realisable, with a guarantee that is neither safety nor pure liveness.
+    ("X r", "X r & F !g"),
+    # Guarantees that no play meets: Spot's split adds a sink of its own.
+    ("1", "r & !r"),
+    ("r", "G(g) & !g"),
+]
+
+
+def brute_breach(a, c, n):
+    """(share of env prefixes that force a breach, random-play chance), where a
+    breach is decided on the history alone: the environment wins what is left
+    of a -> c, and no continuation satisfies c."""
+    g = spot.ltl_to_game(spot.formula(f"({a}) -> ({c})"), OUTS, spot.synthesis_info())
+    spot.solve_game(g)
+    winners = list(spot.get_state_winners(g))
+    vals = [(r, o) for r in (0, 1) for o in (0, 1)]
+    memo = {}
+
+    def breach(h):
+        if h not in memo:
+            s, word = g.get_init_state_number(), []
+            for r, o in h:
+                word.append(f"{'X' * len(word)}({'' if r else '!'}r & {'' if o else '!'}g)")
+                for v in ({"r": r}, {"g": o}):
+                    # Propositions Spot dropped do not constrain the step.
+                    v = {k: x for k, x in v.items()
+                         if any(str(p) == k for p in g.ap())}
+                    s = None if s is None else step(g, s, v)
+            env = s is None or not winners[s]
+            f = spot.formula("&".join([f"({c})"] + word))
+            memo[h] = env and spot.translate(f).is_empty()
+        return memo[h]
+
+    def play(h):
+        if breach(h):
+            return 1.0
+        if len(h) == n:
+            return 0.0
+        return sum(min(play(h + ((r, o),)) for o in (0, 1)) for r in (0, 1)) / 2
+
+    def force(h):
+        # Subtrees after different outputs are independent.
+        if breach(h):
+            return 1.0
+        if len(h) == n:
+            return 0.0
+        return sum(force(h + ((r, 0),)) * force(h + ((r, 1),)) for r in (0, 1)) / 2
+
+    return {"force": force(()), "play": play(())}
+
+
+def tool_rows(binary, *args):
+    out = subprocess.run([binary, *args, "--format", "tsv"], capture_output=True, text=True)
+    if out.returncode not in (0, 1):
+        sys.exit(f"{binary} failed on {args}: {out.stderr}")
+    return list(csv.DictReader(io.StringIO(out.stdout), delimiter="\t"))
+
+
+def check_breach(binary, specs, depth):
+    failures = 0
+    for a, c in specs:
+        both = ["--ins", "r", "--outs", "g", "-n", str(depth)]
+        rows = tool_rows(binary, "-f", f"{a} |- {c}", "--breach", *both)
+        for n in range(1, depth + 1):
+            want = brute_breach(a, c, n)
+            for side in ("force", "play"):
+                got = next(2 ** float(r["log2_p"]) for r in rows
+                           if r["side"] == side and r["n"] == str(n))
+                ok = abs(got - want[side]) < 1e-9
+                failures += not ok
+                print(f"{'OK' if ok else 'MISMATCH':8} {side} n={n} brute={want[side]} tool={got}  {a} |- {c}")
+        # The two constructions must agree on the plain counts.
+        plain = tool_rows(binary, "-f", f"({a}) -> ({c})", *both)
+        key = lambda rs: [(r["side"], r["n"], r["log2_p"]) for r in rs if r["side"] in ("sys", "env")]
+        ok = key(plain) == key(rows)
+        failures += not ok
+        print(f"{'OK' if ok else 'MISMATCH':8} sys/env rows with and without --breach  {a} |- {c}")
+    return failures
+
+
+def random_specs(count):
+    """Reproducible (assumptions, guarantees) pairs over r and g."""
+    rnd = random.Random(1)
+
+    def formula(d):
+        op = rnd.choice(["&", "|", "->", "<->", "X", "G", "F", "W", "R", "lit"]) if d else "lit"
+        if op == "lit":
+            return rnd.choice(["r", "g", "!r", "!g"])
+        if op in "XGF":
+            return f"{op}({formula(d - 1)})"
+        return f"({formula(d - 1)}) {op} ({formula(d - 1)})"
+
+    return [(rnd.choice(["1", formula(1), formula(2)]), f"({formula(2)}) & ({formula(2)})")
+            for _ in range(count)]
+
+
+def check_declared(binary):
+    """Declared propositions count even where the formula never mentions them:
+    one free output adds one free bit per input history, and a free input
+    multiplies the histories."""
+    def last(*args):
+        return next(float(r["log2_p"]) for r in tool_rows(binary, *args, "-n", "1") if r["side"] == "sys")
+    base = last("-f", "G(r -> g)", "--outs", "g")
+    cases = [(last("-f", "G(r -> g)", "--ins", "r", "--outs", "g,h"), base),
+             (last("-f", "G(r -> g)", "--ins", "r,q", "--outs", "g"), 2 * base),
+             # Spot simplifies r away here, and it still counts.
+             (last("-f", "G g & (r | !r | X r)", "--ins", "r", "--outs", "g"), -2.0)]
+    failures = 0
+    for got, want in cases:
+        ok = abs(got - want) < 1e-9
+        failures += not ok
+        print(f"{'OK' if ok else 'MISMATCH':8} declared propositions: want {want}, got {got}")
+    return failures
+
+
 def main():
     binary = sys.argv[1] if len(sys.argv) > 1 else "target/release/permissa"
     failures = 0
@@ -114,6 +238,8 @@ def main():
                 status = "OK" if b == tool[side] else "MISMATCH"
                 failures += status != "OK"
                 print(f"{status:8} {side} n={n} brute={b} tool={tool[side]}  {f}")
+    failures += check_breach(binary, BREACH_SPECS, 3) + check_breach(binary, random_specs(150), 2)
+    failures += check_declared(binary)
     sys.exit(1 if failures else 0)
 
 

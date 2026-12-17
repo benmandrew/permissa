@@ -44,6 +44,8 @@ mod ffi {
         /// true = system wins from this state
         winner: Vec<bool>,
         edges: Vec<Edge>,
+        /// true = the guarantees can no longer be met; empty outside breach games
+        breached: Vec<bool>,
     }
 
     unsafe extern "C++" {
@@ -51,6 +53,12 @@ mod ffi {
         type SpotGame;
         fn game_from_ltl(
             formula: &str,
+            ins: &Vec<String>,
+            outs: &Vec<String>,
+        ) -> Result<UniquePtr<SpotGame>>;
+        fn breach_game_from_ltl(
+            assumptions: &str,
+            guarantees: &str,
             ins: &Vec<String>,
             outs: &Vec<String>,
         ) -> Result<UniquePtr<SpotGame>>;
@@ -70,6 +78,8 @@ enum Format {
     Json,
 }
 
+// Each flag is an independent command-line switch.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Parser)]
 #[command(
     version,
@@ -77,7 +87,7 @@ enum Format {
     after_help = "Exit status: 0 if every specification is realisable, 1 if any is \
                   unrealisable, 2 on error.",
     group(ArgGroup::new("input").multiple(true).args(["formula", "file", "game"])),
-    group(ArgGroup::new("partition").args(["ins", "outs"]))
+    group(ArgGroup::new("partition").multiple(true).args(["ins", "outs"]))
 )]
 struct Args {
     /// LTL formula (repeatable)
@@ -89,7 +99,8 @@ struct Args {
     /// HOA game, e.g. from `ltlsynt --print-game-hoa`; `-` reads stdin (repeatable)
     #[arg(long, value_name = "FILE")]
     game: Vec<String>,
-    /// Comma-separated input propositions; all others are outputs. `/RE/` is a regex
+    /// Comma-separated input propositions. `/RE/` is a regex. Without --outs, all
+    /// others are outputs
     #[arg(
         long,
         visible_alias = "inputs",
@@ -97,7 +108,8 @@ struct Args {
         value_delimiter = ','
     )]
     ins: Vec<String>,
-    /// Comma-separated output propositions; all others are inputs. `/RE/` is a regex
+    /// Comma-separated output propositions. `/RE/` is a regex. Without --ins, all
+    /// others are inputs
     #[arg(
         long,
         visible_alias = "outputs",
@@ -115,6 +127,10 @@ struct Args {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     depth: Vec<u64>,
+    /// Also print how likely the environment is to force an irreparable violation
+    /// of the guarantees. Write a formula as `A |- G`, or as `G` with no assumptions
+    #[arg(long, conflicts_with = "game")]
+    breach: bool,
     /// Print only the rows for the largest depth
     #[arg(long)]
     last: bool,
@@ -203,12 +219,25 @@ fn plain(d: &ffi::GameData) -> GameData {
                 count: e.count,
             })
             .collect(),
+        breached: d.breached.clone(),
     }
+}
+
+/// Split `A |- G` into assumptions and guarantees. `|->` is a PSL operator, so
+/// it does not count as a separator.
+fn split_spec(spec: &str) -> (&str, &str) {
+    spec.match_indices("|-")
+        .find(|&(i, _)| !spec[i + 2..].starts_with('>'))
+        .map_or(("1", spec), |(i, _)| (&spec[..i], &spec[i + 2..]))
 }
 
 fn analyse(job: &Job, args: &Args, depths: &[usize]) -> Result<Report, Box<dyn Error>> {
     let t0 = Instant::now();
     let game = match job {
+        Job::Formula(f) if args.breach => {
+            let (a, g) = split_spec(f);
+            ffi::breach_game_from_ltl(a, g, &args.ins, &args.outs)?
+        }
         Job::Formula(f) => ffi::game_from_ltl(f, &args.ins, &args.outs)?,
         Job::Game(path) => ffi::game_from_hoa(path)?,
     };
