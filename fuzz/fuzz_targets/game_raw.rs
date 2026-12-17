@@ -14,6 +14,7 @@ struct Input {
     player: Vec<bool>,
     winner: Vec<bool>,
     edges: Vec<(u32, u32, f64)>,
+    breached: Vec<bool>,
     depths: Vec<u16>,
 }
 
@@ -29,6 +30,7 @@ fuzz_target!(|x: Input| {
             .into_iter()
             .map(|(src, dst, count)| Edge { src, dst, count })
             .collect(),
+        breached: x.breached,
     };
     let Ok(g) = Game::new(&data) else { return };
     // Bound the work: count is O(depth * edges).
@@ -36,7 +38,7 @@ fuzz_target!(|x: Input| {
     if let Ok(rows) = g.rows(&depths) {
         for r in rows {
             assert!(!r.log2_p.is_nan() && r.log2_p <= 1e-9, "{r:?}");
-            assert!(r.free_bits.is_finite(), "{r:?}");
+            assert!(r.free_bits.is_finite() || r.side == "play", "{r:?}");
         }
     }
 });

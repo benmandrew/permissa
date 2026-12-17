@@ -30,7 +30,7 @@ fn run(u: &mut Unstructured) -> arbitrary::Result<()> {
         assert!((lab.n_in.max(lab.n_out) * max) as f64 > 1000.0);
         return Ok(());
     };
-    assert_eq!(rows.len(), 2 * depths.len());
+    assert_eq!(rows.len(), 4 * depths.len());
     for side in ["sys", "env"] {
         let side_rows: Vec<_> = rows.iter().filter(|r| r.side == side).collect();
         let init_won = data.winner[0] == (side == "sys");
@@ -64,6 +64,20 @@ fn run(u: &mut Unstructured) -> arbitrary::Result<()> {
                 assert!((-EPS..=1.0 + EPS).contains(&r.freedom), "{r:?}");
             }
         }
+    }
+    // The best system does at least as well as any other, and more rounds help
+    // the environment.
+    let of = |side: &str| -> Vec<f64> {
+        let rows = rows.iter().filter(|r| r.side == side);
+        rows.map(|r| r.log2_p).collect()
+    };
+    let (force, play) = (of("force"), of("play"));
+    for p in [&force, &play] {
+        assert!(p.iter().all(|&x| x <= EPS), "probability above 1: {p:?}");
+        assert!(p.windows(2).all(|w| w[0] <= w[1] + EPS), "falls: {p:?}");
+    }
+    for (f, p) in force.iter().zip(&play) {
+        assert!(*f <= p + EPS, "force {f} above play {p}");
     }
     Ok(())
 }

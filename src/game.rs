@@ -11,6 +11,16 @@ pub enum Side {
     Env,
 }
 
+/// How the environment's chance of forcing a breach is measured.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Breach {
+    /// Share of environment prefixes that force a breach against every system.
+    Force,
+    /// Chance that uniformly random environment moves lead to a breach against
+    /// the system that avoids it best.
+    Play,
+}
+
 pub struct Edge {
     pub src: u32,
     pub dst: u32,
@@ -28,6 +38,8 @@ pub struct GameData {
     /// true = system wins from this state
     pub winner: Vec<bool>,
     pub edges: Vec<Edge>,
+    /// true = the guarantees can no longer be met; empty outside breach games
+    pub breached: Vec<bool>,
 }
 
 /// Game in compressed adjacency form.
@@ -42,6 +54,8 @@ pub struct Game {
     succ: Vec<(f64, usize)>,
     /// valuations with no edge, per state
     missing: Vec<f64>,
+    /// empty outside breach games
+    breached: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -64,6 +78,9 @@ impl Game {
                 "{n} states but {} winners; game is not solved",
                 d.winner.len()
             ));
+        }
+        if !d.breached.is_empty() && d.breached.len() != n {
+            return Err(format!("{n} states but {} breach flags", d.breached.len()));
         }
         if d.init as usize >= n {
             return Err(format!("initial state {} does not exist", d.init));
@@ -123,6 +140,7 @@ impl Game {
             off,
             succ,
             missing,
+            breached: d.breached.clone(),
         })
     }
 
@@ -177,7 +195,68 @@ impl Game {
                 });
             }
         }
+        if !self.breached.is_empty() {
+            for (how, name) in [(Breach::Force, "force"), (Breach::Play, "play")] {
+                let ps = self.breach(max, how);
+                for &n in depths {
+                    let log2_p = ps[n - 1];
+                    // A play is not a set of prefixes, so it has only log2 P.
+                    let free_bits = match how {
+                        Breach::Force => self.free_bits(n, Side::Env),
+                        Breach::Play => f64::NAN,
+                    };
+                    let log2_count = log2_p + free_bits;
+                    rows.push(Row {
+                        side: name,
+                        n,
+                        log2_p,
+                        log2_count,
+                        free_bits,
+                        freedom: if log2_count == NEG_INF || free_bits == 0.0 {
+                            f64::NAN
+                        } else {
+                            log2_count / free_bits
+                        },
+                    });
+                }
+            }
+        }
         Ok(rows)
+    }
+
+    /// log2 of the chance that the environment forces a breach within 1..=depth
+    /// rounds. A breach is a state that the environment wins and from which the
+    /// guarantees can no longer be met, so the environment has not given up its
+    /// own assumptions to reach it. Returns an empty list outside breach games.
+    pub fn breach(&self, depth: usize, how: Breach) -> Vec<f64> {
+        if self.breached.is_empty() {
+            return Vec::new();
+        }
+        let n = self.player.len();
+        let done = |s: usize| self.breached[s] && !self.winner[s] && !self.player[s];
+        let mut env: Vec<f64> = (0..n)
+            .map(|s| if done(s) { 0.0 } else { NEG_INF })
+            .collect();
+        let mut sys = vec![NEG_INF; n];
+        let mut out = Vec::with_capacity(depth);
+        for _ in 0..depth {
+            // A missing valuation violates the specification, which is a breach.
+            for s in (0..n).filter(|&s| self.player[s]) {
+                sys[s] = match how {
+                    Breach::Force => self.combine(s, &env, 0.0, false, self.n_out),
+                    Breach::Play => self.succ[self.off[s]..self.off[s + 1]]
+                        .iter()
+                        .filter(|&&(c, _)| c > 0.0)
+                        .map(|&(_, t)| env[t])
+                        .fold(0.0, f64::min),
+                };
+            }
+            for s in (0..n).filter(|&s| !self.player[s] && !done(s)) {
+                env[s] = self.combine(s, &sys, 0.0, true, self.n_in);
+            }
+            out.push(env[self.init]);
+        }
+        out
     }
 
     /// log2 P at the initial state for depths 1..=depth: the probability that a

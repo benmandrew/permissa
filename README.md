@@ -24,6 +24,8 @@ $ permissa --completions bash > ~/.local/share/bash-completion/completions/permi
 
 Give one or more formulas, and either the output propositions (`--outs`) or the input propositions (`--ins`). As in `ltlsynt`, a proposition written `/RE/` is a regular expression, so `--outs=/^g/` makes every proposition starting with `g` an output.
 
+Every proposition declared by name counts, even if no formula mentions it. To compare variants of one specification, give both lists in full, so that all variants are counted over the same propositions. With both lists, a proposition that matches neither is an error.
+
 ```console
 $ permissa -f 'G(r -> X g)' --outs g -n 4
 spec: G(r -> X g)
@@ -48,6 +50,28 @@ G(g <-> X r)	sys	4	-inf	-inf	30	nan
 G(g <-> X r)	env	4	0	15	15	1
 ```
 
+### Breach rows
+
+On most unrealisable specifications the `env` rows say little: the environment can put off its win, so nearly every prefix extends to a winning strategy. `--breach` adds two measures of how soon it can win. A *breach* is a point where the guarantees can no longer be met and the environment still wins, so it has not given up its own assumptions to get there. Write the specification as `A |- G`, or as `G` if it has no assumptions:
+
+```console
+$ permissa -f 'G(r1 -> X !r1) |- G(!(g1 & g2)) & G(r1 -> g1) & G(r2 -> g2)' --ins r1,r2 --outs g1,g2 --breach --last
+spec: G(r1 -> X !r1) |- G(!(g1 & g2)) & G(r1 -> g1) & G(r2 -> g2)
+inputs=r1,r2 outputs=g1,g2 states=17 realisable=false
+side   n       log2 P   log2 count    free bits  freedom
+sys    5         -inf         -inf         2728      nan
+env    5       -64.74        617.3          682   0.9051
+force   5       -1.394        680.6          682    0.998
+play   5      -0.8003          nan          nan      nan
+```
+
+| Side | `log2_p` |
+|---|---|
+| `force` | log₂ of the share of environment prefixes that force a breach within *n* rounds, whatever the system does |
+| `play` | log₂ of the probability that uniformly random inputs lead to a breach within *n* rounds, against the system that avoids it best |
+
+Both fall, or stay equal, when a guarantee is weakened or an assumption is strengthened, and both probabilities are 0 (`-inf`) on a realisable specification. They are also 0 on an unrealisable one where no breach can be forced in *n* rounds, such as a conflict between liveness obligations. A `play` row has no count, so its other columns are `nan`.
+
 To read a game in *Hanoi Omega-Automata* (HOA) format from `ltlsynt`, turn off its output simplifications. They keep a specification realisable but remove strategies, so the counts would be wrong:
 
 ```console
@@ -60,9 +84,10 @@ $ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --prin
 | `-f`, `--formula` | LTL formula (repeatable) |
 | `-F`, `--file` | file of formulas, one per line; `-` reads stdin (repeatable) |
 | `--game` | HOA game file; `-` reads stdin (repeatable) |
-| `--ins` | comma-separated input propositions; all others are outputs |
-| `--outs` | comma-separated output propositions; all others are inputs |
+| `--ins` | comma-separated input propositions; without `--outs`, all others are outputs |
+| `--outs` | comma-separated output propositions; without `--ins`, all others are inputs |
 | `-n`, `--depth` | one value *N* prints depths 1 to *N* (default 5); a list such as `10,100,1000` prints only those depths |
+| `--breach` | add the `force` and `play` rows; formulas are written `A \|- G` |
 | `--last` | print only the rows for the largest depth |
 | `--format` | `table` (default), `tsv`, or `json` |
 | `--time` | print the wall time of each stage to stderr |
@@ -84,7 +109,7 @@ The exit status follows `ltlsynt`: 0 if every specification is realisable, 1 if 
 
 ## Test
 
-`tests/brute.py` enumerates every prefix of small games and compares the result with the binary. It needs Spot's Python bindings:
+`tests/brute.py` enumerates every prefix of small games and compares the result with the binary. It checks the breach rows against LTL emptiness on each history. It needs Spot's Python bindings:
 
 ```console
 $ PYTHONPATH=$HOME/usr/lib/python3.10/site-packages python3 tests/brute.py
@@ -101,7 +126,7 @@ $ cargo +nightly fuzz run --target x86_64-unknown-linux-gnu brute -- -max_total_
 | --- | --- | --- |
 | `game` | Valid split games with arbitrary winning regions | Bounds and monotonicity of every row |
 | `game_raw` | Arbitrary data in place of the shim's output | `Game::new` rejects it or `rows` counts it, with no panic |
-| `brute` | Games with at most one input and one output | `Game::count` equals brute-force enumeration up to depth 3 |
+| `brute` | Games with at most one input and one output | `Game::count` and `Game::breach` equal brute-force enumeration up to depth 3 |
 | `fmt` | Arbitrary `f64` values and strings | `fmt_full` reads back exactly; `fmt_g` matches C's `%.4g` |
 
 Drop `--target` if your `cargo-fuzz` was built for the GNU target; a build for musl selects musl by default, which the sanitisers do not support.
