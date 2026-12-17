@@ -11,11 +11,12 @@
 //! roles. Everything is computed in log2, because counts grow doubly
 //! exponentially in n.
 
-use std::fmt::Write as _;
-use std::io::Write as _;
+use std::error::Error;
+use std::io::{BufWriter, Read as _, Write};
 use std::time::Instant;
 
-use clap::Parser;
+use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, ValueEnum};
+use serde_json::json;
 
 #[cxx::bridge]
 mod ffi {
@@ -47,29 +48,50 @@ mod ffi {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Format {
+    /// Aligned columns for reading
+    Table,
+    /// Tab-separated values with one header row, full precision
+    Tsv,
+    /// One JSON object per specification (JSON Lines)
+    Json,
+}
+
 #[derive(Parser)]
-#[command(about = "Count controller and counterstrategy prefixes of an LTL synthesis game")]
+#[command(
+    version,
+    about = "Count controller and counterstrategy prefixes of an LTL synthesis game",
+    after_help = "Exit status: 0 if every specification is realisable, 1 if any is \
+                  unrealisable, 2 on error.",
+    group(ArgGroup::new("input").required(true).multiple(true).args(["formula", "file", "game"]))
+)]
 struct Args {
-    /// LTL formula
-    #[arg(short, long, required_unless_present = "game", conflicts_with = "game")]
-    formula: Option<String>,
-    /// HOA game, e.g. from `ltlsynt --print-game-hoa`
-    #[arg(long)]
-    game: Option<String>,
-    /// Comma-separated output propositions (required with --formula)
+    /// LTL formula (repeatable)
+    #[arg(short = 'f', long = "formula", value_name = "FORMULA")]
+    formula: Vec<String>,
+    /// File of LTL formulas, one per line; `-` reads stdin (repeatable)
+    #[arg(short = 'F', long = "file", value_name = "FILE")]
+    file: Vec<String>,
+    /// HOA game, e.g. from `ltlsynt --print-game-hoa`; `-` reads stdin (repeatable)
+    #[arg(long, value_name = "FILE")]
+    game: Vec<String>,
+    /// Comma-separated output propositions (required with -f and -F)
     #[arg(long, value_delimiter = ',')]
     outs: Vec<String>,
     /// Depth (number of rounds)
     #[arg(short = 'n', long, default_value_t = 5)]
     depth: usize,
-    /// Print only the row for the final depth
+    /// Print only the rows for the final depth
     #[arg(long)]
     last: bool,
+    /// Output format
+    #[arg(long, value_enum, default_value_t = Format::Table)]
+    format: Format,
     /// Print the wall time of each stage to stderr
     #[arg(long)]
     time: bool,
 }
-
 const NEG_INF: f64 = f64::NEG_INFINITY;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -221,13 +243,10 @@ impl Game {
     }
 }
 
-/// Format like Python's "{:.4g}".
+/// Format like C's "%.4g", for the human-readable table.
 fn fmt_g(x: f64) -> String {
-    if x == NEG_INF {
-        return "-inf".into();
-    }
     if !x.is_finite() {
-        return format!("{x}");
+        return fmt_full(x);
     }
     if x == 0.0 {
         return "0".into();
@@ -251,14 +270,66 @@ fn fmt_g(x: f64) -> String {
     }
 }
 
-fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    if args.formula.is_some() && args.outs.is_empty() {
-        return Err("--outs is required with --formula".into());
+/// Shortest representation that reads back to the same f64.
+fn fmt_full(x: f64) -> String {
+    if x.is_nan() {
+        "nan".into()
+    } else if x.is_infinite() {
+        if x < 0.0 { "-inf" } else { "inf" }.into()
+    } else if x == 0.0 || (1e-5..1e16).contains(&x.abs()) {
+        format!("{x}")
+    } else {
+        format!("{x:e}")
     }
+}
+
+/// JSON has no NaN or infinity: map them to null.
+fn json_num(x: f64) -> serde_json::Value {
+    if x.is_finite() {
+        json!(x)
+    } else {
+        serde_json::Value::Null
+    }
+}
+
+enum Job {
+    Formula(String),
+    Game(String),
+}
+
+impl Job {
+    fn label(&self) -> &str {
+        match self {
+            Job::Formula(f) | Job::Game(f) => f,
+        }
+    }
+}
+
+struct Row {
+    side: &'static str,
+    n: usize,
+    log2_p: f64,
+    log2_count: f64,
+    free_bits: f64,
+    freedom: f64,
+}
+
+struct Report {
+    ins: Vec<String>,
+    outs: Vec<String>,
+    states: usize,
+    edges: usize,
+    realisable: bool,
+    rows: Vec<Row>,
+    /// game, solve, extract, count (ms)
+    times: [f64; 4],
+}
+
+fn analyse(job: &Job, args: &Args) -> Result<Report, Box<dyn Error>> {
     let t0 = Instant::now();
-    let game = match &args.formula {
-        Some(f) => ffi::game_from_ltl(f, &args.outs)?,
-        None => ffi::game_from_hoa(args.game.as_deref().unwrap())?,
+    let game = match job {
+        Job::Formula(f) => ffi::game_from_ltl(f, &args.outs)?,
+        Job::Game(path) => ffi::game_from_hoa(path)?,
     };
     let t1 = Instant::now();
     let realisable = ffi::solve(&game)?;
@@ -270,69 +341,236 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let p_env = g.count(args.depth, Side::Env);
     let t4 = Instant::now();
 
-    let mut out = String::new();
-    writeln!(
-        out,
-        "inputs={} outputs={} states={} realisable={}",
-        data.ins.join(","),
-        data.outs.join(","),
-        g.player.len(),
-        if realisable { "True" } else { "False" }
-    )?;
-    writeln!(
-        out,
-        "{:4} {:>3} {:>12} {:>12} {:>12} {:>8}",
-        "side", "n", "log2 P", "log2 count", "free bits", "freedom"
-    )?;
+    let mut rows = Vec::new();
+    let from = if args.last { args.depth } else { 1 };
     for (side, name, ps) in [(Side::Sys, "sys", &p_sys), (Side::Env, "env", &p_env)] {
-        let from = if args.last { args.depth } else { 1 };
         for n in from..=args.depth {
-            let lp = ps[n - 1];
-            let bits = g.free_bits(n, side);
-            let lc = lp + bits;
-            let fr = if lc == NEG_INF {
-                NEG_INF
-            } else if bits > 0.0 {
-                lc / bits
+            let log2_p = ps[n - 1];
+            let free_bits = g.free_bits(n, side);
+            let log2_count = log2_p + free_bits;
+            // Freedom is undefined with no extendable prefix or no decisions.
+            let freedom = if log2_count == NEG_INF || free_bits == 0.0 {
+                f64::NAN
             } else {
-                1.0
+                log2_count / free_bits
             };
+            rows.push(Row {
+                side: name,
+                n,
+                log2_p,
+                log2_count,
+                free_bits,
+                freedom,
+            });
+        }
+    }
+    let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
+    Ok(Report {
+        ins: data.ins,
+        outs: data.outs,
+        states: g.player.len(),
+        edges: g.succ.len(),
+        realisable,
+        rows,
+        times: [ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4)],
+    })
+}
+
+/// Tabs and newlines would break a TSV row.
+fn tsv_field(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], " ")
+}
+
+fn write_report(
+    out: &mut impl Write,
+    format: Format,
+    index: usize,
+    spec: &str,
+    r: &Report,
+) -> std::io::Result<()> {
+    match format {
+        Format::Table => {
+            if index > 0 {
+                writeln!(out)?;
+            }
+            writeln!(out, "spec: {spec}")?;
+            writeln!(
+                out,
+                "inputs={} outputs={} states={} realisable={}",
+                r.ins.join(","),
+                r.outs.join(","),
+                r.states,
+                r.realisable
+            )?;
             writeln!(
                 out,
                 "{:4} {:>3} {:>12} {:>12} {:>12} {:>8}",
-                name,
-                n,
-                fmt_g(lp),
-                fmt_g(lc),
-                fmt_g(bits),
-                fmt_g(fr)
+                "side", "n", "log2 P", "log2 count", "free bits", "freedom"
             )?;
+            for w in &r.rows {
+                writeln!(
+                    out,
+                    "{:4} {:>3} {:>12} {:>12} {:>12} {:>8}",
+                    w.side,
+                    w.n,
+                    fmt_g(w.log2_p),
+                    fmt_g(w.log2_count),
+                    fmt_g(w.free_bits),
+                    fmt_g(w.freedom)
+                )?;
+            }
+        }
+        Format::Tsv => {
+            if index == 0 {
+                writeln!(out, "spec\tside\tn\tlog2_p\tlog2_count\tfree_bits\tfreedom")?;
+            }
+            let spec = tsv_field(spec);
+            for w in &r.rows {
+                writeln!(
+                    out,
+                    "{spec}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    w.side,
+                    w.n,
+                    fmt_full(w.log2_p),
+                    fmt_full(w.log2_count),
+                    fmt_full(w.free_bits),
+                    fmt_full(w.freedom)
+                )?;
+            }
+        }
+        Format::Json => {
+            let rows: Vec<_> = r
+                .rows
+                .iter()
+                .map(|w| {
+                    json!({
+                        "side": w.side,
+                        "n": w.n,
+                        "log2_p": json_num(w.log2_p),
+                        "log2_count": json_num(w.log2_count),
+                        "free_bits": json_num(w.free_bits),
+                        "freedom": json_num(w.freedom),
+                    })
+                })
+                .collect();
+            let obj = json!({
+                "spec": spec,
+                "inputs": r.ins,
+                "outputs": r.outs,
+                "states": r.states,
+                "edges": r.edges,
+                "realisable": r.realisable,
+                "rows": rows,
+            });
+            writeln!(out, "{obj}")?;
         }
     }
-    // A closed pipe (e.g. `| head`) is not an error.
-    match std::io::stdout().lock().write_all(out.as_bytes()) {
-        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e.into()),
-        _ => {}
-    }
-    if args.time {
-        let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
-        eprintln!(
-            "time ms: game={:.1} solve={:.1} extract={:.1} count={:.1} total={:.1} (states={} edges={})",
-            ms(t0, t1),
-            ms(t1, t2),
-            ms(t2, t3),
-            ms(t3, t4),
-            ms(t0, t4),
-            g.player.len(),
-            g.succ.len()
-        );
-    }
-    Ok(())
+    out.flush()
+}
+
+/// Read formulas from a file (or stdin for `-`), one per line, skipping blank lines.
+fn read_formulas(path: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let text = if path == "-" {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        s
+    } else {
+        std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?
+    };
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
 }
 
 fn main() {
-    if let Err(e) = run(Args::parse()) {
-        eprintln!("permissa: {e}");
+    let matches = Args::command().get_matches();
+    let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let fail = |msg: &str| -> ! {
+        eprintln!("permissa: {msg}");
         std::process::exit(2);
+    };
+    if (!args.formula.is_empty() || !args.file.is_empty()) && args.outs.is_empty() {
+        fail("--outs is required with -f and -F");
     }
+    let stdin_uses = args
+        .file
+        .iter()
+        .chain(&args.game)
+        .filter(|p| *p == "-")
+        .count();
+    if stdin_uses > 1 {
+        fail("stdin (`-`) can be read only once");
+    }
+
+    // Keep the command-line order of -f, -F, and --game.
+    let mut sources: Vec<(usize, &str, &String)> = Vec::new();
+    for (id, list) in [
+        ("formula", &args.formula),
+        ("file", &args.file),
+        ("game", &args.game),
+    ] {
+        if let Some(idx) = matches.indices_of(id) {
+            sources.extend(idx.zip(list).map(|(i, v)| (i, id, v)));
+        }
+    }
+    sources.sort_by_key(|s| s.0);
+
+    let mut errors = false;
+    let mut unrealisable = false;
+    let mut index = 0;
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    for (_, id, value) in sources {
+        let jobs = match id {
+            "formula" => vec![Job::Formula(value.clone())],
+            "game" => vec![Job::Game(value.clone())],
+            _ => match read_formulas(value) {
+                Ok(fs) => fs.into_iter().map(Job::Formula).collect(),
+                Err(e) => {
+                    eprintln!("permissa: {e}");
+                    errors = true;
+                    continue;
+                }
+            },
+        };
+        for job in jobs {
+            let r = match analyse(&job, &args) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("permissa: {}: {e}", job.label());
+                    errors = true;
+                    continue;
+                }
+            };
+            unrealisable |= !r.realisable;
+            if let Err(e) = write_report(&mut out, args.format, index, job.label(), &r) {
+                // A closed pipe (e.g. `| head`) ends the run quietly.
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    std::process::exit(0);
+                }
+                fail(&e.to_string());
+            }
+            index += 1;
+            if args.time {
+                let [g, s, x, c] = r.times;
+                eprintln!(
+                    "permissa: time ms: game={g:.1} solve={s:.1} extract={x:.1} count={c:.1} \
+                     total={:.1} states={} edges={} spec={}",
+                    g + s + x + c,
+                    r.states,
+                    r.edges,
+                    job.label()
+                );
+            }
+        }
+    }
+    std::process::exit(if errors {
+        2
+    } else if unrealisable {
+        1
+    } else {
+        0
+    });
 }

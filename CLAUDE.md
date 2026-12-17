@@ -27,7 +27,11 @@ Run `tests/brute.py` after any change to the count or to the output format.
   - A valuation with no edge violates the spec: the system loses and the environment wins.
 - The game must be a deterministic split game, with disjoint edge labels at each state. `Game::new` rejects any other game.
 - Counts are doubly exponential in n, so all arithmetic is log₂ `f64`. The free-bit total overflows near |I|·n ≈ 1000.
-- `tests/brute.py` parses the output columns and `--last`. Keep the two in step.
+- CLI conventions:
+  - Data goes to stdout. Errors and `--time` go to stderr.
+  - The exit status follows `ltlsynt`: 0 if all specs are realisable, 1 if any is unrealisable, 2 on error. An error on one spec does not stop the run.
+  - `--format table` is for people and may change. `tsv` and `json` are stable interfaces with full-precision numbers.
+- `tests/brute.py` parses `--format tsv --last`. Keep the two in step.
 - Games from `ltlsynt` need `--polarity=no --global-equivalence=no`. Its default simplifications keep realisability but remove strategies.
 - Known limitation: liveness obligations (`F g`) never reduce counts at finite depth. A planned fix is to count over a bounded-synthesis safety game.
 

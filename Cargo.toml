@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 cxx = "1"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [build-dependencies]
 cxx-build = "1"

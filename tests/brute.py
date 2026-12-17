@@ -3,13 +3,15 @@
 
 Enumerates every depth-n strategy prefix of both players on small specs,
 simulates each one on the game built by Spot's Python bindings, and compares
-the number of extendable prefixes with the binary's `log2 count` column.
+the number of extendable prefixes with the binary's `log2_count` column.
 
 Feasible only for one input, one output and n <= 2.
 Usage: tests/brute.py [path/to/permissa]   (default: target/release/permissa)
 Needs Spot's Python bindings on PYTHONPATH.
 """
 
+import csv
+import io
 import itertools
 import subprocess
 import sys
@@ -87,14 +89,15 @@ def brute_count(g, winners, n, side):
 
 
 def tool_count(binary, f, n):
-    """Map side -> exact count, read from the binary's log2 count column."""
-    out = subprocess.run([binary, "-f", f, "--outs", ",".join(OUTS), "-n", str(n), "--last"],
-                         check=True, capture_output=True, text=True).stdout
-    counts = {}
-    for line in out.splitlines()[2:]:
-        side, _, _, lc, *_ = line.split()
-        counts[side] = 0 if lc == "-inf" else round(2 ** float(lc))
-    return counts
+    """Map side -> exact count, read from the binary's TSV log2_count column."""
+    out = subprocess.run(
+        [binary, "-f", f, "--outs", ",".join(OUTS), "-n", str(n), "--last", "--format", "tsv"],
+        capture_output=True, text=True)
+    if out.returncode not in (0, 1):  # 1 = unrealisable
+        sys.exit(f"{binary} failed on {f}: {out.stderr}")
+    rows = list(csv.DictReader(io.StringIO(out.stdout), delimiter="\t"))
+    return {r["side"]: 0 if r["log2_count"] == "-inf" else round(2 ** float(r["log2_count"]))
+            for r in rows}
 
 
 def main():

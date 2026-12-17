@@ -14,18 +14,30 @@ The binary is `target/release/permissa`.
 
 ## Usage
 
-Give a formula and its output propositions. All other propositions are inputs.
+Give one or more formulas and the output propositions. All other propositions are inputs.
 
 ```console
 $ permissa -f 'G(r -> X g)' --outs g -n 4
-inputs=r outputs=g states=6 realisable=True
+spec: G(r -> X g)
+inputs=r outputs=g states=6 realisable=true
 side   n       log2 P   log2 count    free bits  freedom
 sys    1            0            2            2        1
 sys    2           -2            4            6   0.6667
 sys    3           -6            8           14   0.5714
 sys    4          -14           16           30   0.5333
-env    1         -inf         -inf            1     -inf
+env    1         -inf         -inf            1      nan
 ...
+```
+
+For scripts, `--format tsv` prints one header row and full-precision values, and `--format json` prints one JSON object per specification:
+
+```console
+$ permissa -f 'G(r -> X g)' -f 'G(g <-> X r)' --outs g -n 4 --last --format tsv
+spec	side	n	log2_p	log2_count	free_bits	freedom
+G(r -> X g)	sys	4	-14	16	30	0.5333333333333333
+G(r -> X g)	env	4	-inf	-inf	15	nan
+G(g <-> X r)	sys	4	-inf	-inf	30	nan
+G(g <-> X r)	env	4	0	15	15	1
 ```
 
 To read a game in *Hanoi Omega-Automata* (HOA) format from `ltlsynt`, turn off its output simplifications. They keep a specification realisable but remove strategies, so the counts would be wrong:
@@ -37,23 +49,27 @@ $ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --prin
 
 | Option | Meaning |
 |---|---|
-| `-f`, `--formula` | LTL formula |
-| `--game` | HOA game file, in place of `-f`; `-` reads stdin |
-| `--outs` | comma-separated output propositions, needed with `-f` |
+| `-f`, `--formula` | LTL formula (repeatable) |
+| `-F`, `--file` | file of formulas, one per line; `-` reads stdin (repeatable) |
+| `--game` | HOA game file; `-` reads stdin (repeatable) |
+| `--outs` | comma-separated output propositions, needed with `-f` and `-F` |
 | `-n`, `--depth` | number of rounds (default 5) |
-| `--last` | print only the row for depth *n* |
+| `--last` | print only the rows for depth *n* |
+| `--format` | `table` (default), `tsv`, or `json` |
 | `--time` | print the wall time of each stage to stderr |
 
 ## Output
 
 | Column | Meaning |
 |---|---|
-| `log2 P` | log₂ of the probability that a uniformly random prefix extends to a winning strategy |
-| `log2 count` | log₂ of the number of such prefixes |
-| `free bits` | decision bits in one prefix: one output valuation per input history for `sys`, one input valuation per output history for `env` |
-| `freedom` | `log2 count` / `free bits`, from 0 (one choice) to 1 (no constraint) |
+| `log2_p` | log₂ of the probability that a uniformly random prefix extends to a winning strategy |
+| `log2_count` | log₂ of the number of such prefixes |
+| `free_bits` | decision bits in one prefix: one output valuation per input history for `sys`, one input valuation per output history for `env` |
+| `freedom` | `log2_count` / `free_bits`, from 0 (one choice) to 1 (no constraint) |
 
-Only the side that wins from the initial state has finite values.
+Only the side that wins from the initial state has finite values. The other side has `-inf` counts and `nan` freedom, which JSON writes as `null`.
+
+The exit status follows `ltlsynt`: 0 if every specification is realisable, 1 if any is unrealisable, and 2 on error. permissa reports an error on one specification and carries on with the rest.
 
 ## Test
 
