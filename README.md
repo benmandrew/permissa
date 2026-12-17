@@ -14,7 +14,7 @@ The binary is `target/release/permissa`.
 
 ## Usage
 
-Give one or more formulas and the output propositions. All other propositions are inputs.
+Give one or more formulas, and either the output propositions (`--outs`) or the input propositions (`--ins`). As in `ltlsynt`, a proposition written `/RE/` is a regular expression, so `--outs=/^g/` makes every proposition starting with `g` an output.
 
 ```console
 $ permissa -f 'G(r -> X g)' --outs g -n 4
@@ -52,7 +52,8 @@ $ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --prin
 | `-f`, `--formula` | LTL formula (repeatable) |
 | `-F`, `--file` | file of formulas, one per line; `-` reads stdin (repeatable) |
 | `--game` | HOA game file; `-` reads stdin (repeatable) |
-| `--outs` | comma-separated output propositions, needed with `-f` and `-F` |
+| `--ins` | comma-separated input propositions; all others are outputs |
+| `--outs` | comma-separated output propositions; all others are inputs |
 | `-n`, `--depth` | number of rounds (default 5) |
 | `--last` | print only the rows for depth *n* |
 | `--format` | `table` (default), `tsv`, or `json` |

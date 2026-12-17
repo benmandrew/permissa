@@ -13,7 +13,9 @@ struct SpotGame {
 };
 
 // Stage 1: build the split parity game for an LTL formula (as ltlsynt does).
+// Exactly one of ins and outs is non-empty; see matches_any() for patterns.
 std::unique_ptr<SpotGame> game_from_ltl(rust::Str formula,
+                                        const rust::Vec<rust::String>& ins,
                                         const rust::Vec<rust::String>& outs);
 // Stage 1 (alternative): read a game, e.g. from ltlsynt --print-game-hoa.
 std::unique_ptr<SpotGame> game_from_hoa(rust::Str path);

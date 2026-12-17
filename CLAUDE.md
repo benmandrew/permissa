@@ -32,6 +32,7 @@ Run `tests/brute.py` after any change to the count or to the output format.
   - The exit status follows `ltlsynt`: 0 if all specs are realisable, 1 if any is unrealisable, 2 on error. An error on one spec does not stop the run.
   - `-F` streams: each formula is processed and printed as its line arrives.
   - `SIGPIPE` is reset to its default, so a closed pipe ends the process with status 141.
+  - `--ins` and `--outs` follow `ltlsynt`: `/RE/` is a regex. The shim (`matches_any`) splits the propositions.
   - Overflow is an error: `analyse` refuses any depth whose free-bit total is not finite.
   - `--format table` is for people and may change. `tsv` and `json` are stable interfaces with full-precision numbers.
 - `tests/brute.py` parses `--format tsv --last`. Keep the two in step.

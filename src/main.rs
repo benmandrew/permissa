@@ -42,7 +42,11 @@ mod ffi {
     unsafe extern "C++" {
         include!("permissa/src/shim.h");
         type SpotGame;
-        fn game_from_ltl(formula: &str, outs: &Vec<String>) -> Result<UniquePtr<SpotGame>>;
+        fn game_from_ltl(
+            formula: &str,
+            ins: &Vec<String>,
+            outs: &Vec<String>,
+        ) -> Result<UniquePtr<SpotGame>>;
         fn game_from_hoa(path: &str) -> Result<UniquePtr<SpotGame>>;
         fn solve(game: &SpotGame) -> Result<bool>;
         fn extract(game: &SpotGame) -> Result<GameData>;
@@ -65,7 +69,8 @@ enum Format {
     about = "Count controller and counterstrategy prefixes of an LTL synthesis game",
     after_help = "Exit status: 0 if every specification is realisable, 1 if any is \
                   unrealisable, 2 on error.",
-    group(ArgGroup::new("input").required(true).multiple(true).args(["formula", "file", "game"]))
+    group(ArgGroup::new("input").required(true).multiple(true).args(["formula", "file", "game"])),
+    group(ArgGroup::new("partition").args(["ins", "outs"]))
 )]
 struct Args {
     /// LTL formula (repeatable)
@@ -77,8 +82,21 @@ struct Args {
     /// HOA game, e.g. from `ltlsynt --print-game-hoa`; `-` reads stdin (repeatable)
     #[arg(long, value_name = "FILE")]
     game: Vec<String>,
-    /// Comma-separated output propositions (required with -f and -F)
-    #[arg(long, value_delimiter = ',')]
+    /// Comma-separated input propositions; all others are outputs. `/RE/` is a regex
+    #[arg(
+        long,
+        visible_alias = "inputs",
+        value_name = "PROPS",
+        value_delimiter = ','
+    )]
+    ins: Vec<String>,
+    /// Comma-separated output propositions; all others are inputs. `/RE/` is a regex
+    #[arg(
+        long,
+        visible_alias = "outputs",
+        value_name = "PROPS",
+        value_delimiter = ','
+    )]
     outs: Vec<String>,
     /// Depth (number of rounds)
     #[arg(
@@ -349,7 +367,7 @@ fn analyse(job: &Job, args: &Args, depths: &[usize]) -> Result<Report, Box<dyn E
     let max = *depths.last().unwrap();
     let t0 = Instant::now();
     let game = match job {
-        Job::Formula(f) => ffi::game_from_ltl(f, &args.outs)?,
+        Job::Formula(f) => ffi::game_from_ltl(f, &args.ins, &args.outs)?,
         Job::Game(path) => ffi::game_from_hoa(path)?,
     };
     let t1 = Instant::now();
@@ -569,10 +587,10 @@ fn main() {
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     let has_formulas = !args.formula.is_empty() || !args.file.is_empty();
-    if has_formulas && args.outs.is_empty() {
+    if has_formulas && args.ins.is_empty() && args.outs.is_empty() {
         usage_error(
             ErrorKind::MissingRequiredArgument,
-            "--outs is required with -f and -F",
+            "--ins or --outs is required with -f and -F",
         );
     }
     let stdin_uses = args
