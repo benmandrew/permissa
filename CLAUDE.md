@@ -5,9 +5,12 @@ Rust CLI that counts depth-n controller and counterstrategy prefixes of LTL synt
 ## Layout
 
 - `src/shim.h`, `src/shim.cc`: stages 1–3. Build the game (`ltl_to_game` or `parse_aut`), solve it (`solve_game`), and extract owners, winners, and per-edge valuation counts (`bdd_satcountset`).
-- `src/main.rs`: `cxx` bridge, stage 4 (the count), and the `clap` CLI, including `--man` (`clap_mangen`) and `--completions` (`clap_complete`).
+- `src/game.rs`: stage 4 (the count), in plain Rust with no `cxx` types. `Game::new` validates the shim's data.
+- `src/fmt.rs`: number and TSV-field formatting.
+- `src/main.rs`: `cxx` bridge and the `clap` CLI, including `--man` (`clap_mangen`) and `--completions` (`clap_complete`).
 - `build.rs`: finds Spot with pkg-config and embeds an rpath.
 - `tests/brute.py`: brute-force check of the binary, using Spot's Python bindings.
+- `fuzz/`: `cargo-fuzz` targets. They include `src/game.rs` and `src/fmt.rs` by path and must never depend on `permissa`, Spot, or the shim.
 
 ## Build and test
 

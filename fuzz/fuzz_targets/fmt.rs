@@ -1,5 +1,5 @@
 //! Output formatting: `fmt_full` must read back exactly, `fmt_g` must match
-//! C's "%.4g", and `tsv_field` must leave no tab or line break.
+//! C's "%.4g" (except that -0 prints as 0), and `tsv_field` must leave no tab or line break.
 #![no_main]
 
 use std::ffi::CStr;
@@ -39,7 +39,9 @@ fuzz_target!(|x: Input| {
     }
 
     let g = fmt_g(v);
-    if v.is_finite() {
+    if v == 0.0 {
+        assert_eq!(g, "0", "fmt_g({v:e})");
+    } else if v.is_finite() {
         assert_eq!(g, c_g4(v), "fmt_g({v:e})");
     }
 

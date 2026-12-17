@@ -1,7 +1,8 @@
 //! Number and field formatting for the output formats. Plain Rust, so the fuzz
 //! targets can include it.
 
-/// Format like C's "%.4g", for the human-readable table.
+/// Format like C's "%.4g", for the human-readable table, except that -0
+/// prints as 0.
 pub fn fmt_g(x: f64) -> String {
     if !x.is_finite() {
         return fmt_full(x);

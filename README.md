@@ -90,4 +90,20 @@ The exit status follows `ltlsynt`: 0 if every specification is realisable, 1 if 
 $ PYTHONPATH=$HOME/usr/lib/python3.10/site-packages python3 tests/brute.py
 ```
 
+The *fuzz targets* in `fuzz/` test the count and the output formatting with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz). They include `src/game.rs` and `src/fmt.rs` by path and never build or call Spot, so every crash they find is in permissa. They need a nightly toolchain:
+
+```console
+$ cd fuzz
+$ cargo +nightly fuzz run --target x86_64-unknown-linux-gnu brute -- -max_total_time=60
+```
+
+| Target | Input | Check |
+| --- | --- | --- |
+| `game` | Valid split games with arbitrary winning regions | Bounds and monotonicity of every row |
+| `game_raw` | Arbitrary data in place of the shim's output | `Game::new` rejects it or `rows` counts it, with no panic |
+| `brute` | Games with at most one input and one output | `Game::count` equals brute-force enumeration up to depth 3 |
+| `fmt` | Arbitrary `f64` values and strings | `fmt_full` reads back exactly; `fmt_g` matches C's `%.4g` |
+
+Drop `--target` if your `cargo-fuzz` was built for the GNU target; a build for musl selects musl by default, which the sanitisers do not support.
+
 The counts only see constraints that bite within *n* rounds, so an obligation such as `F g` never reduces them. permissa links Spot and is licensed under the GPL, version 3 or later.

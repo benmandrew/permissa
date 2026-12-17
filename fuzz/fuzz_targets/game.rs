@@ -40,10 +40,12 @@ fn run(u: &mut Unstructured) -> arbitrary::Result<()> {
             assert!(!r.log2_p.is_nan(), "{r:?}");
             assert!(r.log2_p <= EPS, "probability above 1: {r:?}");
             // A prefix extendable for n + 1 rounds is extendable for n.
-            assert!(
-                r.log2_p <= prev + EPS * prev.abs().max(1.0),
-                "{r:?} after {prev}"
-            );
+            let tol = if prev.is_finite() {
+                EPS * prev.abs().max(1.0)
+            } else {
+                0.0
+            };
+            assert!(r.log2_p <= prev + tol, "{r:?} after {prev}");
             prev = r.log2_p;
             if !init_won {
                 assert_eq!(r.log2_p, f64::NEG_INFINITY, "{r:?}");
