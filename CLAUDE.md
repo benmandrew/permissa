@@ -28,6 +28,7 @@ Run `tests/brute.py` after any change to the count or to the output format.
 - The game must be a deterministic split game, with disjoint edge labels at each state. `Game::new` rejects any other game.
 - Counts are doubly exponential in n, so all arithmetic is log₂ `f64`. The free-bit total overflows near |I|·n ≈ 1000.
 - `tests/brute.py` parses the output columns and `--last`. Keep the two in step.
+- Games from `ltlsynt` need `--polarity=no --global-equivalence=no`. Its default simplifications keep realisability but remove strategies.
 - Known limitation: liveness obligations (`F g`) never reduce counts at finite depth. A planned fix is to count over a bounded-synthesis safety game.
 
 ## Conventions

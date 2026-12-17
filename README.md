@@ -28,17 +28,17 @@ env    1         -inf         -inf            1     -inf
 ...
 ```
 
-To read a game in *Hanoi Omega-Automata* (HOA) format from `ltlsynt` instead:
+To read a game in *Hanoi Omega-Automata* (HOA) format from `ltlsynt`, turn off its output simplifications. They keep a specification realisable but remove strategies, so the counts would be wrong:
 
 ```console
-$ ltlsynt -f 'G(r -> F g)' --outs=g --print-game-hoa > game.hoa
-$ permissa --game game.hoa -n 100 --last --time
+$ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --print-game-hoa \
+    | permissa --game - -n 100 --last
 ```
 
 | Option | Meaning |
 |---|---|
 | `-f`, `--formula` | LTL formula |
-| `--game` | HOA game file, in place of `-f` |
+| `--game` | HOA game file, in place of `-f`; `-` reads stdin |
 | `--outs` | comma-separated output propositions, needed with `-f` |
 | `-n`, `--depth` | number of rounds (default 5) |
 | `--last` | print only the row for depth *n* |
