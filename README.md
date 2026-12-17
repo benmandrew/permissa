@@ -10,7 +10,15 @@ Building needs Spot 2.12 or later, a C++20 compiler, and Rust. Point `PKG_CONFIG
 $ PKG_CONFIG_PATH=$HOME/usr/lib/pkgconfig cargo build --release
 ```
 
-The binary is `target/release/permissa`.
+The binary is `target/release/permissa`. To install it in `~/.cargo/bin`, with a man page and shell completions:
+
+```console
+$ PKG_CONFIG_PATH=$HOME/usr/lib/pkgconfig cargo install --path .
+$ permissa --man > ~/.local/share/man/man1/permissa.1
+$ permissa --completions bash > ~/.local/share/bash-completion/completions/permissa
+```
+
+`--completions` also accepts `zsh`, `fish`, `elvish`, and `powershell`.
 
 ## Usage
 
@@ -58,6 +66,8 @@ $ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --prin
 | `--last` | print only the rows for the largest depth |
 | `--format` | `table` (default), `tsv`, or `json` |
 | `--time` | print the wall time of each stage to stderr |
+| `--man` | print the man page |
+| `--completions` | print a shell completion script |
 
 ## Output
 

@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use clap::error::ErrorKind;
 use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, ValueEnum};
+use clap_complete::Shell;
 use serde_json::json;
 
 #[cxx::bridge]
@@ -69,7 +70,7 @@ enum Format {
     about = "Count controller and counterstrategy prefixes of an LTL synthesis game",
     after_help = "Exit status: 0 if every specification is realisable, 1 if any is \
                   unrealisable, 2 on error.",
-    group(ArgGroup::new("input").required(true).multiple(true).args(["formula", "file", "game"])),
+    group(ArgGroup::new("input").multiple(true).args(["formula", "file", "game"])),
     group(ArgGroup::new("partition").args(["ins", "outs"]))
 )]
 struct Args {
@@ -117,6 +118,12 @@ struct Args {
     /// Print the wall time of each stage to stderr
     #[arg(long)]
     time: bool,
+    /// Print a shell completion script and exit
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    completions: Option<Shell>,
+    /// Print the man page (roff) and exit
+    #[arg(long, exclusive = true)]
+    man: bool,
 }
 
 impl Args {
@@ -592,7 +599,30 @@ fn main() {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
+    if let Some(shell) = args.completions {
+        clap_complete::generate(
+            shell,
+            &mut Args::command(),
+            "permissa",
+            &mut std::io::stdout(),
+        );
+        return;
+    }
+    if args.man {
+        if let Err(e) = clap_mangen::Man::new(Args::command()).render(&mut std::io::stdout()) {
+            eprintln!("permissa: {e}");
+            std::process::exit(2);
+        }
+        return;
+    }
+
     let has_formulas = !args.formula.is_empty() || !args.file.is_empty();
+    if !has_formulas && args.game.is_empty() {
+        usage_error(
+            ErrorKind::MissingRequiredArgument,
+            "give at least one of -f, -F, or --game",
+        );
+    }
     if has_formulas && args.ins.is_empty() && args.outs.is_empty() {
         usage_error(
             ErrorKind::MissingRequiredArgument,
