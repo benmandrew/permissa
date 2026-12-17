@@ -43,3 +43,4 @@ Run `tests/brute.py` after any change to the count or to the output format.
 
 - Plain English, British spelling.
 - Run `cargo fmt` before committing.
+- `cargo clippy --all-targets -- -D warnings` must pass. `Cargo.toml` enables `pedantic` and `nursery`.

@@ -129,7 +129,11 @@ struct Args {
 impl Args {
     /// The depths to print, in increasing order.
     fn depths(&self) -> Vec<usize> {
-        let mut d: Vec<usize> = self.depth.iter().map(|&n| n as usize).collect();
+        let mut d: Vec<usize> = self
+            .depth
+            .iter()
+            .map(|&n| usize::try_from(n).unwrap_or(usize::MAX))
+            .collect();
         d.sort_unstable();
         d.dedup();
         let max = *d.last().unwrap();
@@ -166,7 +170,7 @@ struct Game {
 }
 
 impl Game {
-    fn new(d: &ffi::GameData) -> Result<Game, String> {
+    fn new(d: &ffi::GameData) -> Result<Self, String> {
         let n = d.player.len();
         let (n_in, n_out) = (d.ins.len(), d.outs.len());
         let mut off = vec![0usize; n + 1];
@@ -195,7 +199,7 @@ impl Game {
             }
             missing[s] = (all - total).max(0.0);
         }
-        Ok(Game {
+        Ok(Self {
             n_in,
             n_out,
             init: d.init as usize,
@@ -302,8 +306,8 @@ fn fmt_g(x: f64) -> String {
     if x == 0.0 {
         return "0".into();
     }
-    let p = 4i32;
-    let s = format!("{:.*e}", (p - 1) as usize, x);
+    // 4 significant digits
+    let s = format!("{x:.3e}");
     let (mant, exp) = s.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     let strip = |m: &str| -> String {
@@ -313,11 +317,11 @@ fn fmt_g(x: f64) -> String {
             m.to_string()
         }
     };
-    if exp < -4 || exp >= p {
+    if (-4..4).contains(&exp) {
+        strip(&format!("{:.*}", (3 - exp).unsigned_abs() as usize, x))
+    } else {
         let sign = if exp < 0 { '-' } else { '+' };
         format!("{}e{}{:02}", strip(mant), sign, exp.abs())
-    } else {
-        strip(&format!("{:.*}", (p - 1 - exp) as usize, x))
     }
 }
 
@@ -351,7 +355,7 @@ enum Job {
 impl Job {
     fn label(&self) -> &str {
         match self {
-            Job::Formula(f) | Job::Game(f) => f,
+            Self::Formula(f) | Self::Game(f) => f,
         }
     }
 }
@@ -551,8 +555,8 @@ struct Runner<'a, W: Write> {
 }
 
 impl<W: Write> Runner<'_, W> {
-    fn run(&mut self, job: Job) {
-        let r = match analyse(&job, self.args, &self.depths) {
+    fn run(&mut self, job: &Job) {
+        let report = match analyse(job, self.args, &self.depths) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("permissa: {}: {e}", job.label());
@@ -560,20 +564,26 @@ impl<W: Write> Runner<'_, W> {
                 return;
             }
         };
-        self.unrealisable |= !r.realisable;
-        if let Err(e) = write_report(&mut self.out, self.args.format, self.index, job.label(), &r) {
+        self.unrealisable |= !report.realisable;
+        if let Err(e) = write_report(
+            &mut self.out,
+            self.args.format,
+            self.index,
+            job.label(),
+            &report,
+        ) {
             eprintln!("permissa: {e}");
             std::process::exit(2);
         }
         self.index += 1;
         if self.args.time {
-            let [g, s, x, c] = r.times;
+            let [game, solve, extract, count] = report.times;
             eprintln!(
-                "permissa: time ms: game={g:.1} solve={s:.1} extract={x:.1} count={c:.1} \
+                "permissa: time ms: game={game:.1} solve={solve:.1} extract={extract:.1} count={count:.1} \
                  total={:.1} states={} edges={} spec={}",
-                g + s + x + c,
-                r.states,
-                r.edges,
+                game + solve + extract + count,
+                report.states,
+                report.edges,
                 job.label()
             );
         }
@@ -665,15 +675,15 @@ fn main() {
     };
     for (_, id, value) in sources {
         match id {
-            "formula" => runner.run(Job::Formula(value.clone())),
-            "game" => runner.run(Job::Game(value.clone())),
+            "formula" => runner.run(&Job::Formula(value.clone())),
+            "game" => runner.run(&Job::Game(value.clone())),
             _ => match open_lines(value) {
                 Err(e) => runner.error(format!("{value}: {e}")),
                 Ok(lines) => {
                     for line in lines.lines() {
                         match line {
                             Ok(l) if l.trim().is_empty() => {}
-                            Ok(l) => runner.run(Job::Formula(l.trim().to_string())),
+                            Ok(l) => runner.run(&Job::Formula(l.trim().to_string())),
                             Err(e) => {
                                 runner.error(format!("{value}: {e}"));
                                 break;
@@ -686,9 +696,7 @@ fn main() {
     }
     std::process::exit(if runner.errors {
         2
-    } else if runner.unrealisable {
-        1
     } else {
-        0
+        i32::from(runner.unrealisable)
     });
 }

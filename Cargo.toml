@@ -21,3 +21,11 @@ pkg-config = "0.3"
 
 [profile.release]
 debug = false
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Counts are log2 f64 by design; the usize values cast are small (bit and state counts).
+cast_precision_loss = "allow"
+# Without the fma target feature, mul_add calls libm and slows the count loop.
+suboptimal_flops = "allow"
