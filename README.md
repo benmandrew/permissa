@@ -109,7 +109,7 @@ The exit status follows `ltlsynt`: 0 if every specification is realisable, 1 if 
 
 ## Test
 
-`tests/brute.py` enumerates every prefix of small games and compares the result with the binary. It checks the breach rows against LTL emptiness on each history. It needs Spot's Python bindings:
+`tests/brute.py` enumerates every prefix of small games and compares the result with the binary. It checks the breach rows against LTL emptiness on each history, for fixed and random specifications. It needs Spot's Python bindings:
 
 ```console
 $ PYTHONPATH=$HOME/usr/lib/python3.10/site-packages python3 tests/brute.py

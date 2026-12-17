@@ -13,6 +13,7 @@ Needs Spot's Python bindings on PYTHONPATH.
 import csv
 import io
 import itertools
+import random
 import subprocess
 import sys
 
@@ -108,6 +109,11 @@ BREACH_SPECS = [
     ("G(r -> X !r)", "G(r -> X g) & G(r -> X X !g) & G(r -> X X g)"),
     ("G F r", "G F g & F G !g"),
     ("1", "G(r -> F g)"),
+    # Realisable, with a guarantee that is neither safety nor pure liveness.
+    ("X r", "X r & F !g"),
+    # Guarantees that no play meets: Spot's split adds a sink of its own.
+    ("1", "r & !r"),
+    ("r", "G(g) & !g"),
 ]
 
 
@@ -161,12 +167,12 @@ def tool_rows(binary, *args):
     return list(csv.DictReader(io.StringIO(out.stdout), delimiter="\t"))
 
 
-def check_breach(binary):
+def check_breach(binary, specs, depth):
     failures = 0
-    for a, c in BREACH_SPECS:
-        both = ["--ins", "r", "--outs", "g", "-n", "3"]
+    for a, c in specs:
+        both = ["--ins", "r", "--outs", "g", "-n", str(depth)]
         rows = tool_rows(binary, "-f", f"{a} |- {c}", "--breach", *both)
-        for n in (1, 2, 3):
+        for n in range(1, depth + 1):
             want = brute_breach(a, c, n)
             for side in ("force", "play"):
                 got = next(2 ** float(r["log2_p"]) for r in rows
@@ -181,6 +187,22 @@ def check_breach(binary):
         failures += not ok
         print(f"{'OK' if ok else 'MISMATCH':8} sys/env rows with and without --breach  {a} |- {c}")
     return failures
+
+
+def random_specs(count):
+    """Reproducible (assumptions, guarantees) pairs over r and g."""
+    rnd = random.Random(1)
+
+    def formula(d):
+        op = rnd.choice(["&", "|", "->", "<->", "X", "G", "F", "W", "R", "lit"]) if d else "lit"
+        if op == "lit":
+            return rnd.choice(["r", "g", "!r", "!g"])
+        if op in "XGF":
+            return f"{op}({formula(d - 1)})"
+        return f"({formula(d - 1)}) {op} ({formula(d - 1)})"
+
+    return [(rnd.choice(["1", formula(1), formula(2)]), f"({formula(2)}) & ({formula(2)})")
+            for _ in range(count)]
 
 
 def check_declared(binary):
@@ -216,7 +238,8 @@ def main():
                 status = "OK" if b == tool[side] else "MISMATCH"
                 failures += status != "OK"
                 print(f"{status:8} {side} n={n} brute={b} tool={tool[side]}  {f}")
-    failures += check_breach(binary) + check_declared(binary)
+    failures += check_breach(binary, BREACH_SPECS, 3) + check_breach(binary, random_specs(150), 2)
+    failures += check_declared(binary)
     sys.exit(1 if failures else 0)
 
 

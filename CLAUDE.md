@@ -28,7 +28,9 @@ Run `tests/brute.py` after any change to the count or to the output format.
 - Semantics:
   - A prefix counts when every play it allows stays in its side's winning region for n rounds. This is exact because parity objectives are prefix-independent.
   - A valuation with no edge violates the spec: the system loses and the environment wins.
-  - `--breach` builds its own game: the deterministic parity automaton of A -> G times a monitor of G, split afterwards. `breached` marks the states where the monitor has failed. A breach also needs the environment to win there, so it cannot come from breaking A.
+  - `--breach` builds its own game: the deterministic parity automaton of A -> G times a monitor of G, split afterwards. `breached` marks the states where the monitor has failed, and the sinks that Spot's split adds. Build the monitor with `minimize_monitor`: the translator's `Monitor` type returns a Büchi automaton for some liveness formulas.
+  - `ltlsynt` can answer `UNREALIZABLE` where permissa answers realisable, when the system wins by making the assumptions fail. `ltlsynt --decompose=no` agrees with permissa there.
+  - A breach also needs the environment to win, so it cannot come from breaking A.
   - `force` and `play` never rise when G weakens or A strengthens. This holds per side, not for an arbitrary weakening of A -> G.
 - Propositions are counted from the declared lists and the formula, not from the game, because Spot can simplify a proposition away. Scaling is in `extract`.
 - Do not use `bdd_satcountset`: BuDDy's cached sub-counts go stale when a later translation in the same process adds a variable.

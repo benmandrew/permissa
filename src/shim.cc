@@ -14,8 +14,10 @@
 #include <spot/tl/parse.hh>
 #include <spot/twaalgos/game.hh>
 #include <spot/twaalgos/isdet.hh>
+#include <spot/twaalgos/minimize.hh>
 #include <spot/twaalgos/parity.hh>
 #include <spot/twaalgos/product.hh>
+#include <spot/twaalgos/sccfilter.hh>
 #include <spot/twaalgos/synthesis.hh>
 #include <spot/twaalgos/translate.hh>
 
@@ -115,16 +117,21 @@ breach_game_from_ltl(rust::Str assumptions, rust::Str guarantees,
                  | spot::postprocessor::Complete);
   auto spec = tgame.run(f);
 
-  // The monitor accepts the prefixes that can still meet the guarantees. The
-  // sink collects the others.
-  spot::translator tmon(dict);
-  tmon.set_type(spot::postprocessor::Monitor);
-  tmon.set_pref(spot::postprocessor::Deterministic);
-  auto mon = tmon.run(c);
-  if (!spot::is_deterministic(spec) || !spot::is_deterministic(mon))
+  // The monitor accepts the prefixes that can still meet the guarantees, and
+  // the sink collects the others. Asking the translator for a monitor is not
+  // enough: for some liveness formulas it returns a Buchi automaton, whose
+  // acceptance would then leak into the game.
+  auto mon = spot::minimize_monitor(
+      spot::scc_filter(spot::translator(dict).run(c)));
+  if (!spot::is_deterministic(spec) || !spot::is_deterministic(mon)
+      || !mon->acc().is_t())
     throw std::runtime_error("cannot build a deterministic breach game");
   unsigned n = mon->num_states();
   unsigned sink = mon->new_state();
+  // With no edge at all, the guarantees contradict each other from the start.
+  if (mon->out(mon->get_init_state_number()).begin()
+      == mon->out(mon->get_init_state_number()).end())
+    mon->set_init_state(sink);
   for (unsigned s = 0; s < n; ++s)
     {
       bdd covered = bddfalse;
@@ -150,12 +157,15 @@ breach_game_from_ltl(rust::Str assumptions, rust::Str guarantees,
       vout &= bdd_ithvar(dict->varnum(ap));
   unsigned n0 = prod->num_states();
   game->g = spot::split_2step(prod, vout, true);
-  // breached is indexed by the product's states, which the split must keep.
+  // breached is indexed by the product's states, which the split keeps. It
+  // adds system states after them and, where the product has no edge, a sink of
+  // its own. No continuation from that sink meets a -> c, so none meets c.
   auto& players = spot::get_state_players(game->g);
-  for (unsigned s = 0; s < players.size(); ++s)
-    if (players[s] != (s >= n0))
+  for (unsigned s = 0; s < n0; ++s)
+    if (players[s])
       throw std::runtime_error("the split renumbered the breach game");
-  game->breached.resize(players.size(), false);
+  for (unsigned s = n0; s < players.size(); ++s)
+    game->breached.push_back(!players[s]);
   return game;
 }
 
