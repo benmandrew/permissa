@@ -54,8 +54,8 @@ $ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --prin
 | `--game` | HOA game file; `-` reads stdin (repeatable) |
 | `--ins` | comma-separated input propositions; all others are outputs |
 | `--outs` | comma-separated output propositions; all others are inputs |
-| `-n`, `--depth` | number of rounds (default 5) |
-| `--last` | print only the rows for depth *n* |
+| `-n`, `--depth` | one value *N* prints depths 1 to *N* (default 5); a list such as `10,100,1000` prints only those depths |
+| `--last` | print only the rows for the largest depth |
 | `--format` | `table` (default), `tsv`, or `json` |
 | `--time` | print the wall time of each stage to stderr |
 

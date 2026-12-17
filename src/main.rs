@@ -98,16 +98,17 @@ struct Args {
         value_delimiter = ','
     )]
     outs: Vec<String>,
-    /// Depth (number of rounds)
+    /// Depths: one value N prints depths 1..N; a comma-separated list prints only those
     #[arg(
         short = 'n',
         long,
         value_name = "N",
-        default_value_t = 5,
+        value_delimiter = ',',
+        default_value = "5",
         value_parser = clap::value_parser!(u64).range(1..)
     )]
-    depth: u64,
-    /// Print only the rows for the final depth
+    depth: Vec<u64>,
+    /// Print only the rows for the largest depth
     #[arg(long)]
     last: bool,
     /// Output format
@@ -121,11 +122,16 @@ struct Args {
 impl Args {
     /// The depths to print, in increasing order.
     fn depths(&self) -> Vec<usize> {
-        let max = self.depth as usize;
+        let mut d: Vec<usize> = self.depth.iter().map(|&n| n as usize).collect();
+        d.sort_unstable();
+        d.dedup();
+        let max = *d.last().unwrap();
         if self.last {
             vec![max]
-        } else {
+        } else if d.len() == 1 {
             (1..=max).collect()
+        } else {
+            d
         }
     }
 }
