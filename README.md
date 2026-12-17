@@ -69,7 +69,7 @@ $ ltlsynt -f 'G(r -> F g)' --outs=g --polarity=no --global-equivalence=no --prin
 
 Only the side that wins from the initial state has finite values. The other side has `-inf` counts and `nan` freedom, which JSON writes as `null`.
 
-The exit status follows `ltlsynt`: 0 if every specification is realisable, 1 if any is unrealisable, and 2 on error. permissa reports an error on one specification and carries on with the rest.
+The exit status follows `ltlsynt`: 0 if every specification is realisable, 1 if any is unrealisable, and 2 on error. permissa reports an error on one specification and carries on with the rest. Counts past about |I|·*n* = 1000 do not fit in a 64-bit float, and permissa reports an error instead of printing them.
 
 ## Test
 

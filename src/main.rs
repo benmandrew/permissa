@@ -12,9 +12,10 @@
 //! exponentially in n.
 
 use std::error::Error;
-use std::io::{BufWriter, Read as _, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::time::Instant;
 
+use clap::error::ErrorKind;
 use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use serde_json::json;
 
@@ -80,8 +81,14 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     outs: Vec<String>,
     /// Depth (number of rounds)
-    #[arg(short = 'n', long, default_value_t = 5)]
-    depth: usize,
+    #[arg(
+        short = 'n',
+        long,
+        value_name = "N",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    depth: u64,
     /// Print only the rows for the final depth
     #[arg(long)]
     last: bool,
@@ -92,6 +99,19 @@ struct Args {
     #[arg(long)]
     time: bool,
 }
+
+impl Args {
+    /// The depths to print, in increasing order.
+    fn depths(&self) -> Vec<usize> {
+        let max = self.depth as usize;
+        if self.last {
+            vec![max]
+        } else {
+            (1..=max).collect()
+        }
+    }
+}
+
 const NEG_INF: f64 = f64::NEG_INFINITY;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -325,7 +345,8 @@ struct Report {
     times: [f64; 4],
 }
 
-fn analyse(job: &Job, args: &Args) -> Result<Report, Box<dyn Error>> {
+fn analyse(job: &Job, args: &Args, depths: &[usize]) -> Result<Report, Box<dyn Error>> {
+    let max = *depths.last().unwrap();
     let t0 = Instant::now();
     let game = match job {
         Job::Formula(f) => ffi::game_from_ltl(f, &args.outs)?,
@@ -336,15 +357,26 @@ fn analyse(job: &Job, args: &Args) -> Result<Report, Box<dyn Error>> {
     let t2 = Instant::now();
     let data = ffi::extract(&game)?;
     let g = Game::new(&data)?;
+    // |log2 P| never exceeds the free bits, so if those fit in an f64, so does
+    // every count. Refuse rather than print overflowed values.
+    for side in [Side::Sys, Side::Env] {
+        if !g.free_bits(max, side).is_finite() {
+            return Err(format!(
+                "depth {max} is too large: counts exceed the f64 range \
+                 (|I|={}, |O|={})",
+                g.n_in, g.n_out
+            )
+            .into());
+        }
+    }
     let t3 = Instant::now();
-    let p_sys = g.count(args.depth, Side::Sys);
-    let p_env = g.count(args.depth, Side::Env);
+    let p_sys = g.count(max, Side::Sys);
+    let p_env = g.count(max, Side::Env);
     let t4 = Instant::now();
 
     let mut rows = Vec::new();
-    let from = if args.last { args.depth } else { 1 };
     for (side, name, ps) in [(Side::Sys, "sys", &p_sys), (Side::Env, "env", &p_env)] {
-        for n in from..=args.depth {
+        for &n in depths {
             let log2_p = ps[n - 1];
             let free_bits = g.free_bits(n, side);
             let log2_count = log2_p + free_bits;
@@ -468,32 +500,80 @@ fn write_report(
     out.flush()
 }
 
-/// Read formulas from a file (or stdin for `-`), one per line, skipping blank lines.
-fn read_formulas(path: &str) -> Result<Vec<String>, Box<dyn Error>> {
-    let text = if path == "-" {
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s)?;
-        s
+/// Lines of a formula file, or of stdin for `-`, read as they arrive.
+fn open_lines(path: &str) -> std::io::Result<Box<dyn BufRead>> {
+    if path == "-" {
+        Ok(Box::new(BufReader::new(std::io::stdin())))
     } else {
-        std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?
-    };
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect())
+        Ok(Box::new(BufReader::new(std::fs::File::open(path)?)))
+    }
+}
+
+/// Runs jobs one at a time and writes each report as soon as it is ready.
+struct Runner<'a, W: Write> {
+    args: &'a Args,
+    depths: Vec<usize>,
+    out: W,
+    index: usize,
+    errors: bool,
+    unrealisable: bool,
+}
+
+impl<W: Write> Runner<'_, W> {
+    fn run(&mut self, job: Job) {
+        let r = match analyse(&job, self.args, &self.depths) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("permissa: {}: {e}", job.label());
+                self.errors = true;
+                return;
+            }
+        };
+        self.unrealisable |= !r.realisable;
+        if let Err(e) = write_report(&mut self.out, self.args.format, self.index, job.label(), &r) {
+            eprintln!("permissa: {e}");
+            std::process::exit(2);
+        }
+        self.index += 1;
+        if self.args.time {
+            let [g, s, x, c] = r.times;
+            eprintln!(
+                "permissa: time ms: game={g:.1} solve={s:.1} extract={x:.1} count={c:.1} \
+                 total={:.1} states={} edges={} spec={}",
+                g + s + x + c,
+                r.states,
+                r.edges,
+                job.label()
+            );
+        }
+    }
+
+    fn error(&mut self, msg: impl std::fmt::Display) {
+        eprintln!("permissa: {msg}");
+        self.errors = true;
+    }
+}
+
+fn usage_error(kind: ErrorKind, msg: &str) -> ! {
+    Args::command().error(kind, msg).exit()
 }
 
 fn main() {
+    // Die from SIGPIPE like other filters, so that `permissa ... | head`
+    // ends with status 141 instead of reporting success.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let fail = |msg: &str| -> ! {
-        eprintln!("permissa: {msg}");
-        std::process::exit(2);
-    };
-    if (!args.formula.is_empty() || !args.file.is_empty()) && args.outs.is_empty() {
-        fail("--outs is required with -f and -F");
+
+    let has_formulas = !args.formula.is_empty() || !args.file.is_empty();
+    if has_formulas && args.outs.is_empty() {
+        usage_error(
+            ErrorKind::MissingRequiredArgument,
+            "--outs is required with -f and -F",
+        );
     }
     let stdin_uses = args
         .file
@@ -502,7 +582,10 @@ fn main() {
         .filter(|p| *p == "-")
         .count();
     if stdin_uses > 1 {
-        fail("stdin (`-`) can be read only once");
+        usage_error(
+            ErrorKind::ArgumentConflict,
+            "stdin (`-`) can be read only once",
+        );
     }
 
     // Keep the command-line order of -f, -F, and --game.
@@ -518,57 +601,38 @@ fn main() {
     }
     sources.sort_by_key(|s| s.0);
 
-    let mut errors = false;
-    let mut unrealisable = false;
-    let mut index = 0;
-    let mut out = BufWriter::new(std::io::stdout().lock());
+    let mut runner = Runner {
+        args: &args,
+        depths: args.depths(),
+        out: BufWriter::new(std::io::stdout().lock()),
+        index: 0,
+        errors: false,
+        unrealisable: false,
+    };
     for (_, id, value) in sources {
-        let jobs = match id {
-            "formula" => vec![Job::Formula(value.clone())],
-            "game" => vec![Job::Game(value.clone())],
-            _ => match read_formulas(value) {
-                Ok(fs) => fs.into_iter().map(Job::Formula).collect(),
-                Err(e) => {
-                    eprintln!("permissa: {e}");
-                    errors = true;
-                    continue;
+        match id {
+            "formula" => runner.run(Job::Formula(value.clone())),
+            "game" => runner.run(Job::Game(value.clone())),
+            _ => match open_lines(value) {
+                Err(e) => runner.error(format!("{value}: {e}")),
+                Ok(lines) => {
+                    for line in lines.lines() {
+                        match line {
+                            Ok(l) if l.trim().is_empty() => {}
+                            Ok(l) => runner.run(Job::Formula(l.trim().to_string())),
+                            Err(e) => {
+                                runner.error(format!("{value}: {e}"));
+                                break;
+                            }
+                        }
+                    }
                 }
             },
-        };
-        for job in jobs {
-            let r = match analyse(&job, &args) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("permissa: {}: {e}", job.label());
-                    errors = true;
-                    continue;
-                }
-            };
-            unrealisable |= !r.realisable;
-            if let Err(e) = write_report(&mut out, args.format, index, job.label(), &r) {
-                // A closed pipe (e.g. `| head`) ends the run quietly.
-                if e.kind() == std::io::ErrorKind::BrokenPipe {
-                    std::process::exit(0);
-                }
-                fail(&e.to_string());
-            }
-            index += 1;
-            if args.time {
-                let [g, s, x, c] = r.times;
-                eprintln!(
-                    "permissa: time ms: game={g:.1} solve={s:.1} extract={x:.1} count={c:.1} \
-                     total={:.1} states={} edges={} spec={}",
-                    g + s + x + c,
-                    r.states,
-                    r.edges,
-                    job.label()
-                );
-            }
         }
     }
-    std::process::exit(if errors {
+    std::process::exit(if runner.errors {
         2
-    } else if unrealisable {
+    } else if runner.unrealisable {
         1
     } else {
         0
