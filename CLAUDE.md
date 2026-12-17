@@ -1,0 +1,36 @@
+# permissa
+
+Rust CLI that counts depth-n controller and counterstrategy prefixes of LTL synthesis games. Spot is called through a `cxx` C++ shim. Usage is in `README.md`.
+
+## Layout
+
+- `src/shim.h`, `src/shim.cc`: stages 1–3. Build the game (`ltl_to_game` or `parse_aut`), solve it (`solve_game`), and extract owners, winners, and per-edge valuation counts (`bdd_satcountset`).
+- `src/main.rs`: `cxx` bridge, stage 4 (the count), and the `clap` CLI.
+- `build.rs`: finds Spot with pkg-config and embeds an rpath.
+- `tests/brute.py`: brute-force check of the binary, using Spot's Python bindings.
+
+## Build and test
+
+```
+PKG_CONFIG_PATH=$HOME/usr/lib/pkgconfig cargo build --release
+PYTHONPATH=$HOME/usr/lib/python3.10/site-packages python3 tests/brute.py
+```
+
+Run `tests/brute.py` after any change to the count or to the output format.
+
+## Constraints
+
+- Only plain data crosses the FFI boundary. Keep Spot and BuDDy types out of Rust.
+- Spot 2.12 or later and C++20. The crate is GPL-3.0-or-later because it links Spot.
+- Semantics:
+  - A prefix counts when every play it allows stays in its side's winning region for n rounds. This is exact because parity objectives are prefix-independent.
+  - A valuation with no edge violates the spec: the system loses and the environment wins.
+- The game must be a deterministic split game, with disjoint edge labels at each state. `Game::new` rejects any other game.
+- Counts are doubly exponential in n, so all arithmetic is log₂ `f64`. The free-bit total overflows near |I|·n ≈ 1000.
+- `tests/brute.py` parses the output columns and `--last`. Keep the two in step.
+- Known limitation: liveness obligations (`F g`) never reduce counts at finite depth. A planned fix is to count over a bounded-synthesis safety game.
+
+## Conventions
+
+- Plain English, British spelling.
+- Run `cargo fmt` before committing.
