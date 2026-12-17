@@ -20,6 +20,12 @@ use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use clap_complete::Shell;
 use serde_json::json;
 
+mod fmt;
+mod game;
+
+use fmt::{fmt_full, fmt_g, tsv_field};
+use game::{Edge, Game, GameData, Row};
+
 #[cxx::bridge]
 mod ffi {
     struct Edge {
@@ -147,197 +153,6 @@ impl Args {
     }
 }
 
-const NEG_INF: f64 = f64::NEG_INFINITY;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Sys,
-    Env,
-}
-
-/// Game in compressed adjacency form.
-struct Game {
-    n_in: usize,
-    n_out: usize,
-    init: usize,
-    player: Vec<bool>,
-    winner: Vec<bool>,
-    /// edges of state s are succ[off[s]..off[s+1]] as (count, dst)
-    off: Vec<usize>,
-    succ: Vec<(f64, usize)>,
-    /// valuations with no edge, per state
-    missing: Vec<f64>,
-}
-
-impl Game {
-    fn new(d: &ffi::GameData) -> Result<Self, String> {
-        let n = d.player.len();
-        let (n_in, n_out) = (d.ins.len(), d.outs.len());
-        let mut off = vec![0usize; n + 1];
-        for e in &d.edges {
-            off[e.src as usize + 1] += 1;
-        }
-        for s in 0..n {
-            off[s + 1] += off[s];
-        }
-        let mut fill = off.clone();
-        let mut succ = vec![(0.0, 0usize); d.edges.len()];
-        for e in &d.edges {
-            let s = e.src as usize;
-            succ[fill[s]] = (e.count, e.dst as usize);
-            fill[s] += 1;
-        }
-        let mut missing = vec![0.0; n];
-        for s in 0..n {
-            let k = if d.player[s] { n_out } else { n_in };
-            let total: f64 = succ[off[s]..off[s + 1]].iter().map(|&(c, _)| c).sum();
-            let all = (k as f64).exp2();
-            if total > all * (1.0 + 1e-9) {
-                return Err(format!(
-                    "state {s}: edge labels overlap; game is not deterministic"
-                ));
-            }
-            missing[s] = (all - total).max(0.0);
-        }
-        Ok(Self {
-            n_in,
-            n_out,
-            init: d.init as usize,
-            player: d.player.clone(),
-            winner: d.winner.clone(),
-            off,
-            succ,
-            missing,
-        })
-    }
-
-    /// log2 P at the initial state for depths 1..=depth: the probability that a
-    /// uniformly random prefix of the given side is extendable.
-    fn count(&self, depth: usize, side: Side) -> Vec<f64> {
-        let me = side == Side::Sys;
-        let n = self.player.len();
-        let win: Vec<bool> = self.winner.iter().map(|&w| w == me).collect();
-        let missing_val = if me { NEG_INF } else { 0.0 }; // no edge = spec violated
-        let sys_states: Vec<usize> = (0..n).filter(|&s| self.player[s] && win[s]).collect();
-        let env_states: Vec<usize> = (0..n).filter(|&s| !self.player[s] && win[s]).collect();
-
-        let mut env_prev = vec![NEG_INF; n];
-        let mut env_cur = vec![NEG_INF; n];
-        let mut sys = vec![NEG_INF; n];
-        for &s in &env_states {
-            env_prev[s] = 0.0;
-        }
-        let mut out = Vec::with_capacity(depth);
-        for _ in 0..depth {
-            for &s in &sys_states {
-                sys[s] = self.combine(s, &env_prev, missing_val, me, self.n_out);
-            }
-            for &s in &env_states {
-                env_cur[s] = self.combine(s, &sys, missing_val, !me, self.n_in);
-            }
-            out.push(env_cur[self.init]);
-            std::mem::swap(&mut env_prev, &mut env_cur);
-        }
-        out
-    }
-
-    /// Value of state s given successor values `val`. `chooser` is true when the
-    /// counted side picks the valuation here: one uniform choice, so average.
-    /// Otherwise every valuation leads to an independent subtree: product.
-    #[inline]
-    fn combine(&self, s: usize, val: &[f64], missing_val: f64, chooser: bool, k: usize) -> f64 {
-        let edges = &self.succ[self.off[s]..self.off[s + 1]];
-        let miss = self.missing[s];
-        if chooser {
-            let mut m = NEG_INF;
-            for &(c, t) in edges {
-                if c > 0.0 && val[t] > m {
-                    m = val[t];
-                }
-            }
-            if miss > 0.0 && missing_val > m {
-                m = missing_val;
-            }
-            if m == NEG_INF {
-                return NEG_INF;
-            }
-            let mut acc = 0.0;
-            for &(c, t) in edges {
-                if c > 0.0 && val[t] != NEG_INF {
-                    acc += c * (val[t] - m).exp2();
-                }
-            }
-            if miss > 0.0 && missing_val != NEG_INF {
-                acc += miss * (missing_val - m).exp2();
-            }
-            m + acc.log2() - k as f64
-        } else {
-            if miss > 0.0 && missing_val == NEG_INF {
-                return NEG_INF;
-            }
-            // missing_val is 0 here, so missing valuations add nothing
-            let mut acc = 0.0;
-            for &(c, t) in edges {
-                if c > 0.0 {
-                    if val[t] == NEG_INF {
-                        return NEG_INF;
-                    }
-                    acc += c * val[t];
-                }
-            }
-            acc
-        }
-    }
-
-    fn free_bits(&self, n: usize, side: Side) -> f64 {
-        let (i, o) = (self.n_in as f64, self.n_out as f64);
-        match side {
-            Side::Sys => o * (1..=n).map(|k| (i * k as f64).exp2()).sum::<f64>(),
-            Side::Env => i * (0..n).map(|k| (o * k as f64).exp2()).sum::<f64>(),
-        }
-    }
-}
-
-/// Format like C's "%.4g", for the human-readable table.
-fn fmt_g(x: f64) -> String {
-    if !x.is_finite() {
-        return fmt_full(x);
-    }
-    if x == 0.0 {
-        return "0".into();
-    }
-    // 4 significant digits
-    let s = format!("{x:.3e}");
-    let (mant, exp) = s.split_once('e').unwrap();
-    let exp: i32 = exp.parse().unwrap();
-    let strip = |m: &str| -> String {
-        if m.contains('.') {
-            m.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            m.to_string()
-        }
-    };
-    if (-4..4).contains(&exp) {
-        strip(&format!("{:.*}", (3 - exp).unsigned_abs() as usize, x))
-    } else {
-        let sign = if exp < 0 { '-' } else { '+' };
-        format!("{}e{}{:02}", strip(mant), sign, exp.abs())
-    }
-}
-
-/// Shortest representation that reads back to the same f64.
-fn fmt_full(x: f64) -> String {
-    if x.is_nan() {
-        "nan".into()
-    } else if x.is_infinite() {
-        if x < 0.0 { "-inf" } else { "inf" }.into()
-    } else if x == 0.0 || (1e-5..1e16).contains(&x.abs()) {
-        format!("{x}")
-    } else {
-        format!("{x:e}")
-    }
-}
-
 /// JSON has no NaN or infinity: map them to null.
 fn json_num(x: f64) -> serde_json::Value {
     if x.is_finite() {
@@ -360,15 +175,6 @@ impl Job {
     }
 }
 
-struct Row {
-    side: &'static str,
-    n: usize,
-    log2_p: f64,
-    log2_count: f64,
-    free_bits: f64,
-    freedom: f64,
-}
-
 struct Report {
     ins: Vec<String>,
     outs: Vec<String>,
@@ -380,8 +186,27 @@ struct Report {
     times: [f64; 4],
 }
 
+/// Copy the shim's game into the plain types of `game`.
+fn plain(d: &ffi::GameData) -> GameData {
+    GameData {
+        n_in: d.ins.len(),
+        n_out: d.outs.len(),
+        init: d.init,
+        player: d.player.clone(),
+        winner: d.winner.clone(),
+        edges: d
+            .edges
+            .iter()
+            .map(|e| Edge {
+                src: e.src,
+                dst: e.dst,
+                count: e.count,
+            })
+            .collect(),
+    }
+}
+
 fn analyse(job: &Job, args: &Args, depths: &[usize]) -> Result<Report, Box<dyn Error>> {
-    let max = *depths.last().unwrap();
     let t0 = Instant::now();
     let game = match job {
         Job::Formula(f) => ffi::game_from_ltl(f, &args.ins, &args.outs)?,
@@ -391,61 +216,20 @@ fn analyse(job: &Job, args: &Args, depths: &[usize]) -> Result<Report, Box<dyn E
     let realisable = ffi::solve(&game)?;
     let t2 = Instant::now();
     let data = ffi::extract(&game)?;
-    let g = Game::new(&data)?;
-    // |log2 P| never exceeds the free bits, so if those fit in an f64, so does
-    // every count. Refuse rather than print overflowed values.
-    for side in [Side::Sys, Side::Env] {
-        if !g.free_bits(max, side).is_finite() {
-            return Err(format!(
-                "depth {max} is too large: counts exceed the f64 range \
-                 (|I|={}, |O|={})",
-                g.n_in, g.n_out
-            )
-            .into());
-        }
-    }
+    let g = Game::new(&plain(&data))?;
     let t3 = Instant::now();
-    let p_sys = g.count(max, Side::Sys);
-    let p_env = g.count(max, Side::Env);
+    let rows = g.rows(depths)?;
     let t4 = Instant::now();
-
-    let mut rows = Vec::new();
-    for (side, name, ps) in [(Side::Sys, "sys", &p_sys), (Side::Env, "env", &p_env)] {
-        for &n in depths {
-            let log2_p = ps[n - 1];
-            let free_bits = g.free_bits(n, side);
-            let log2_count = log2_p + free_bits;
-            // Freedom is undefined with no extendable prefix or no decisions.
-            let freedom = if log2_count == NEG_INF || free_bits == 0.0 {
-                f64::NAN
-            } else {
-                log2_count / free_bits
-            };
-            rows.push(Row {
-                side: name,
-                n,
-                log2_p,
-                log2_count,
-                free_bits,
-                freedom,
-            });
-        }
-    }
     let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
     Ok(Report {
         ins: data.ins,
         outs: data.outs,
-        states: g.player.len(),
-        edges: g.succ.len(),
+        states: g.states(),
+        edges: g.edges(),
         realisable,
         rows,
         times: [ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4)],
     })
-}
-
-/// Tabs and newlines would break a TSV row.
-fn tsv_field(s: &str) -> String {
-    s.replace(['\t', '\n', '\r'], " ")
 }
 
 fn write_report(

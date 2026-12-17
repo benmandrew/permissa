@@ -1,0 +1,47 @@
+[package]
+name = "permissa-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+# No dependency on `permissa`: that would run its build.rs, compile the C++
+# shim, and link Spot. `src/lib.rs` includes the plain-Rust modules instead.
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libc = "0.2"
+libfuzzer-sys = "0.4"
+
+# Keep this crate out of any parent workspace.
+[workspace]
+
+[[bin]]
+name = "game"
+path = "fuzz_targets/game.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "game_raw"
+path = "fuzz_targets/game_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "brute"
+path = "fuzz_targets/brute.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fmt"
+path = "fuzz_targets/fmt.rs"
+test = false
+doc = false
+bench = false
